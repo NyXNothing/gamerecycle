@@ -20,12 +20,27 @@ app.use(helmet({
       imgSrc: ["'self'", "data:", "https:"],
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
-      connectSrc: ["'self'", env.allowedOrigins],
+      connectSrc: ["'self'", ...env.allowedOrigins],
     },
   },
-})); // foto boleh dimuat frontend
-app.use(cors({ origin: env.allowedOrigins, credentials: true }));
-app.use(express.json({ limit: "100kb" }));
+}));
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    if (
+      env.allowedOrigins.includes(origin) ||
+      origin.endsWith(".gamerecycle.online") ||
+      origin === "https://gamerecycle.online" ||
+      origin.endsWith(".vercel.app")
+    ) {
+      return callback(null, true);
+    }
+    return callback(new Error("Not allowed by CORS"));
+  },
+  credentials: true,
+}));
+
 
 // Foto produk yang di-upload penjual.
 app.use("/uploads", express.static(uploadPath, { maxAge: "7d" }));
