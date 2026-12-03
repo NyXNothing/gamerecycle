@@ -1,0 +1,69 @@
+# Menjalankan database (MySQL) dan API sekaligus:  docker compose up --build
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--default-time-zone=+00:00"]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-gamerecycle-root}
+      MYSQL_DATABASE: ${DB_NAME:-gamerecycle}
+      MYSQL_USER: ${DB_USER:-gamerecycle}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-gamerecycle}
+    volumes:
+      - mysqldata:/var/lib/mysql
+      # Skema dijalankan otomatis hanya saat database pertama kali dibuat.
+      - ./backend/src/Database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    ports:
+      - "127.0.0.1:3306:3306" # hanya bisa diakses dari komputer ini
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy # API baru jalan setelah database siap
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-gamerecycle}
+      DB_USER: ${DB_USER:-gamerecycle}
+      DB_PASSWORD: ${DB_PASSWORD:-gamerecycle}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-ganti-di-production}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      ADMIN_FEE_PERCENT: ${ADMIN_FEE_PERCENT:-5}
+      RAWG_API_KEY: ${RAWG_API_KEY:-}
+      RAWG_IMPORT_COUNT: ${RAWG_IMPORT_COUNT:-2000}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_LOG_LINKS: ${MAIL_LOG_LINKS:-false}
+      SEED_DEMO: ${SEED_DEMO:-true}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-}
+      MIDTRANS_CLIENT_KEY: ${MIDTRANS_CLIENT_KEY:-}
+      MIDTRANS_IS_PRODUCTION: ${MIDTRANS_IS_PRODUCTION:-false}
+    ports:
+      - "4000:4000"
+    volumes:
+      - uploads:/app/uploads # foto produk tidak hilang saat container dibuat ulang
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 180s # pengisian katalog pertama kali dari RAWG bisa memakan waktu
+
+volumes:
+  mysqldata:
+  uploads:
