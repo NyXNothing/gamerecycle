@@ -41,6 +41,7 @@ app.use(cors({
   credentials: true,
 }));
 
+app.use(express.json({ limit: "100kb" }));
 
 // Foto produk yang di-upload penjual.
 app.use("/uploads", express.static(uploadPath, { maxAge: "7d" }));
