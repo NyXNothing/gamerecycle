@@ -12,7 +12,7 @@ export const sendMail = async ({ to, subject, text, html }) => {
     ? { name: match[1].replace(/^["']|["']$/g, "").trim(), email: match[2].trim() }
     : { name: "GameRecycle", email: rawFrom.trim() };
 
-  const response = await fetch("https://brevo.com", {
+  const response = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
     headers: {
       accept: "application/json",
