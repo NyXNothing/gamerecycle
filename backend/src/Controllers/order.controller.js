@@ -3,7 +3,71 @@ import { conflict, notFound, badRequest } from "../Utils/ApiError.js";
 import { parseId } from "../Utils/params.js";
 import { calculateAdminFee } from "../Services/pricing.js";
 import { createSnapTransaction, handleMidtransNotification, getTransactionStatus } from "../Services/midtrans.js";
+import { sendBuyerReceiptEmail, sendSellerOrderNotificationEmail } from "../Services/mailer.js";
 import { env } from "../Config/env.js";
+
+// Helper untuk mengambil detail order & mengirim email ke pembeli + penjual
+const dispatchOrderPaidEmails = async (internalOrderId) => {
+  try {
+    const { rows: orderRows } = await query(
+      `SELECT o.id, o.midtrans_order_id, o.midtrans_transaction_id, o.total, o.payment_method,
+              o.shipping_name, o.shipping_phone, o.shipping_address,
+              u.name AS buyer_name, u.email AS buyer_email
+         FROM orders o
+         JOIN users u ON u.id = o.buyer_id
+        WHERE o.id = ?`,
+      [internalOrderId]
+    );
+
+    if (orderRows.length === 0) return;
+    const orderDetail = orderRows[0];
+
+    const { rows: itemRows } = await query(
+      `SELECT oi.id, oi.title, oi.unit_price, oi.quantity, oi.seller_earning, oi.store_id,
+              s.name AS store_name, seller.id AS seller_id, seller.name AS seller_name, seller.email AS seller_email
+         FROM order_items oi
+         JOIN stores s ON s.id = oi.store_id
+         JOIN users seller ON seller.id = s.owner_id
+        WHERE oi.order_id = ?`,
+      [internalOrderId]
+    );
+
+    if (itemRows.length === 0) return;
+
+    // 1. Kirim resi ke pembeli
+    const emailTasks = [sendBuyerReceiptEmail({ order: orderDetail, items: itemRows })];
+
+    // 2. Kelompokkan item berdasarkan penjual/toko (jika pembeli beli dari >1 toko sekaligus)
+    const sellerMap = new Map();
+    for (const item of itemRows) {
+      if (!sellerMap.has(item.seller_id)) {
+        sellerMap.set(item.seller_id, {
+          seller: {
+            seller_name: item.seller_name,
+            seller_email: item.seller_email,
+            store_name: item.store_name,
+          },
+          items: [],
+        });
+      }
+      sellerMap.get(item.seller_id).items.push(item);
+    }
+
+    for (const { seller, items } of sellerMap.values()) {
+      emailTasks.push(
+        sendSellerOrderNotificationEmail({
+          order: orderDetail,
+          seller,
+          sellerItems: items,
+        })
+      );
+    }
+
+    await Promise.allSettled(emailTasks);
+  } catch (err) {
+    console.error("Gagal memproses pengiriman email order:", err);
+  }
+};
 
 // Checkout dengan Midtrans Snap: buat order pending, lalu redirect ke halaman pembayaran Midtrans
 export const checkout = async (req, res) => {
@@ -12,11 +76,12 @@ export const checkout = async (req, res) => {
   const order = await withTransaction(async (db) => {
     const { rows: cart } = await db.query(
       `SELECT c.listing_id, c.quantity, l.title, l.price, l.stock, l.store_id, l.status,
-              s.owner_id, u.is_active, u.name AS buyer_name, u.email AS buyer_email
+              s.owner_id, seller.is_active, buyer.name AS buyer_name, buyer.email AS buyer_email
          FROM cart_items c
-         JOIN listings l ON l.id = c.listing_id
-         JOIN stores s   ON s.id = l.store_id
-         JOIN users u    ON u.id = s.owner_id
+         JOIN listings l     ON l.id = c.listing_id
+         JOIN stores s       ON s.id = l.store_id
+         JOIN users seller   ON seller.id = s.owner_id
+         JOIN users buyer    ON buyer.id = c.user_id
         WHERE c.user_id = ?
         ORDER BY l.id
           FOR UPDATE`,
@@ -113,15 +178,6 @@ export const checkout = async (req, res) => {
 // Webhook Midtrans notification handler
 export const midtransNotification = async (req, res) => {
   try {
-    // Verify signature from Midtrans (optional but recommended)
-    // const signatureKey = env.midtransServerKey;
-    // const expectedSignature = crypto.createHash('sha512')
-    //   .update(`${order_id}${status_code}${gross_amount}${signatureKey}`)
-    //   .digest('hex');
-    // if (req.headers['x-midtrans-signature'] !== expectedSignature) {
-    //   return res.status(403).json({ message: "Invalid signature" });
-    // }
-
     const notification = await handleMidtransNotification(req.body);
     const { order_id, transaction_status, transaction_id, fraud_status } = notification;
 
@@ -157,7 +213,7 @@ export const midtransNotification = async (req, res) => {
     switch (transaction_status) {
       case "capture":
         if (fraud_status === "challenge") {
-          newPaymentStatus = "pending_payment"; // Menunggu review fraud
+          newPaymentStatus = "pending_payment";
         } else if (fraud_status === "accept") {
           newPaymentStatus = "paid";
           shouldCompleteOrder = true;
@@ -200,19 +256,19 @@ export const midtransNotification = async (req, res) => {
       );
     }
 
-    // Jika pembayaran berhasil, update status order_items ke 'paid' (dana di escrow)
+    // Jika pembayaran berhasil, update status order_items ke 'paid' & kirim email resi + notif penjual
     if (shouldCompleteOrder) {
       await query(
         `UPDATE order_items SET status = 'paid' WHERE order_id = ?`,
         [internalOrderId]
       );
+      await dispatchOrderPaidEmails(internalOrderId);
     }
 
     console.log(`Midtrans notification: order ${internalOrderId} -> ${transaction_status} (${newPaymentStatus})`);
     res.status(200).json({ message: "OK" });
   } catch (error) {
     console.error("Midtrans notification error:", error);
-    // Selalu return 200 ke Midtrans agar tidak retry terus
     res.status(200).json({ message: "Error processed" });
   }
 };
@@ -273,12 +329,13 @@ export const checkPaymentStatus = async (req, res) => {
           );
         }
 
-        // Jika pembayaran berhasil, dana masuk escrow
+        // Jika pembayaran berhasil, dana masuk escrow & kirim email resi + notif penjual
         if (newPaymentStatus === "paid") {
           await query(
             `UPDATE order_items SET status = 'paid' WHERE order_id = ?`,
             [orderId]
           );
+          await dispatchOrderPaidEmails(orderId);
         }
       }
 
@@ -337,3 +394,4 @@ export const confirmReceived = async (req, res) => {
 
   res.json({ ok: true });
 };
+
