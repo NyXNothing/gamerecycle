@@ -3,69 +3,143 @@ import { conflict, notFound, badRequest } from "../Utils/ApiError.js";
 import { parseId } from "../Utils/params.js";
 import { calculateAdminFee } from "../Services/pricing.js";
 import { createSnapTransaction, handleMidtransNotification, getTransactionStatus } from "../Services/midtrans.js";
-import { sendBuyerReceiptEmail, sendSellerOrderNotificationEmail } from "../Services/mailer.js";
+import { sendMail } from "../Services/mailer.js";
 import { env } from "../Config/env.js";
 
-// Helper untuk mengambil detail order & mengirim email ke pembeli + penjual
-const dispatchOrderPaidEmails = async (internalOrderId) => {
+const formatRp = (num) => `Rp ${Number(num || 0).toLocaleString("id-ID")}`;
+
+// Kirim Email Resi ke Pembeli & Alert Pesanan Masuk ke Penjual saat pembayaran lunas (paid)
+const sendOrderPaidEmails = async (orderId) => {
   try {
     const { rows: orderRows } = await query(
-      `SELECT o.id, o.midtrans_order_id, o.midtrans_transaction_id, o.total, o.payment_method,
-              o.shipping_name, o.shipping_phone, o.shipping_address,
-              u.name AS buyer_name, u.email AS buyer_email
+      `SELECT o.id, o.midtrans_order_id, o.total, o.payment_method,
+              o.shipping_name, o.shipping_phone, o.shipping_address, o.paid_at,
+              b.name AS buyer_name, b.email AS buyer_email
          FROM orders o
-         JOIN users u ON u.id = o.buyer_id
+         JOIN users b ON b.id = o.buyer_id
         WHERE o.id = ?`,
-      [internalOrderId]
+      [orderId]
     );
-
     if (orderRows.length === 0) return;
-    const orderDetail = orderRows[0];
+    const order = orderRows[0];
 
-    const { rows: itemRows } = await query(
-      `SELECT oi.id, oi.title, oi.unit_price, oi.quantity, oi.seller_earning, oi.store_id,
-              s.name AS store_name, seller.id AS seller_id, seller.name AS seller_name, seller.email AS seller_email
+    const { rows: items } = await query(
+      `SELECT oi.id, oi.title, oi.unit_price, oi.quantity, oi.admin_fee, oi.seller_earning,
+              s.id AS store_id, s.name AS store_name,
+              u.name AS seller_name, u.email AS seller_email
          FROM order_items oi
          JOIN stores s ON s.id = oi.store_id
-         JOIN users seller ON seller.id = s.owner_id
+         JOIN users u ON u.id = s.owner_id
         WHERE oi.order_id = ?`,
-      [internalOrderId]
+      [orderId]
     );
+    if (items.length === 0) return;
 
-    if (itemRows.length === 0) return;
+    const appUrl = (env.frontendUrl || "https://gamerecycle.online").split(",")[0].trim();
+    const invoiceCode = order.midtrans_order_id || `ORDER-${order.id}`;
 
-    // 1. Kirim resi ke pembeli
-    const emailTasks = [sendBuyerReceiptEmail({ order: orderDetail, items: itemRows })];
+    // 1. Kirim Email Resi ke Pembeli
+    if (order.buyer_email) {
+      const itemRowsHtml = items
+        .map(
+          (it) => `
+          <tr>
+            <td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">${it.title} (${it.store_name})</td>
+            <td style="padding: 8px; border-bottom: 1px solid #e5e7eb; text-align: center;">${it.quantity}x</td>
+            <td style="padding: 8px; border-bottom: 1px solid #e5e7eb; text-align: right;">${formatRp(it.unit_price * it.quantity)}</td>
+          </tr>`
+        )
+        .join("");
 
-    // 2. Kelompokkan item berdasarkan penjual/toko (jika pembeli beli dari >1 toko sekaligus)
+      await sendMail({
+        to: order.buyer_email,
+        subject: `Resi Pembayaran Berhasil - ${invoiceCode} | GameRecycle`,
+        text: `Halo ${order.buyer_name}, pembayaran sebesar ${formatRp(order.total)} untuk pesanan ${invoiceCode} telah berhasil diterima.`,
+        html: `
+          <div style="font-family: sans-serif; max-width: 560px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
+            <h2 style="margin-top: 0; color: #111827;">Pembayaran Berhasil!</h2>
+            <p>Halo <strong>${order.buyer_name}</strong>,</p>
+            <p>Terima kasih telah berbelanja di <strong>GameRecycle</strong>. Berikut adalah bukti resi pembayaran kamu:</p>
+            <p style="background: #f9fafb; padding: 12px; border-radius: 8px; font-size: 14px;">
+              <strong>No. Transaksi:</strong> ${invoiceCode}<br/>
+              <strong>Penerima:</strong> ${order.shipping_name} (${order.shipping_phone})<br/>
+              <strong>Alamat:</strong> ${order.shipping_address}
+            </p>
+            <table style="width: 100%; border-collapse: collapse; font-size: 14px; margin: 16px 0;">
+              <thead>
+                <tr style="background: #f3f4f6;">
+                  <th style="padding: 8px; text-align: left;">Produk</th>
+                  <th style="padding: 8px; text-align: center;">Qty</th>
+                  <th style="padding: 8px; text-align: right;">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>${itemRowsHtml}</tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="2" style="padding: 10px 8px; font-weight: bold;">Total Dibayar</td>
+                  <td style="padding: 10px 8px; font-weight: bold; text-align: right; color: #d97706;">${formatRp(order.total)}</td>
+                </tr>
+              </tfoot>
+            </table>
+            <p style="margin-top: 20px;">
+              <a href="${appUrl}/orders" style="background: #f59e0b; color: #111827; padding: 10px 18px; border-radius: 8px; text-decoration: none; font-weight: bold;">
+                Lihat Pesanan Saya
+              </a>
+            </p>
+          </div>
+        `,
+      });
+    }
+
+    // 2. Kirim Alert Pesanan Masuk ke Setiap Penjual (dikelompokkan per penjual)
     const sellerMap = new Map();
-    for (const item of itemRows) {
-      if (!sellerMap.has(item.seller_id)) {
-        sellerMap.set(item.seller_id, {
-          seller: {
-            seller_name: item.seller_name,
-            seller_email: item.seller_email,
-            store_name: item.store_name,
-          },
+    for (const it of items) {
+      if (!it.seller_email) continue;
+      if (!sellerMap.has(it.seller_email)) {
+        sellerMap.set(it.seller_email, {
+          sellerName: it.seller_name,
+          storeName: it.store_name,
           items: [],
         });
       }
-      sellerMap.get(item.seller_id).items.push(item);
+      sellerMap.get(it.seller_email).items.push(it);
     }
 
-    for (const { seller, items } of sellerMap.values()) {
-      emailTasks.push(
-        sendSellerOrderNotificationEmail({
-          order: orderDetail,
-          seller,
-          sellerItems: items,
-        })
-      );
-    }
+    for (const [sellerEmail, group] of sellerMap.entries()) {
+      const totalEarning = group.items.reduce((sum, x) => sum + Number(x.seller_earning || 0), 0);
+      const sellerItemsHtml = group.items
+        .map(
+          (x) =>
+            `<li style="margin-bottom: 6px;"><strong>${x.title}</strong> (${x.quantity}x) — Pendapatan bersih: <strong>${formatRp(x.seller_earning)}</strong></li>`
+        )
+        .join("");
 
-    await Promise.allSettled(emailTasks);
+      await sendMail({
+        to: sellerEmail,
+        subject: `Pesanan Baru Masuk! (${invoiceCode}) - Toko ${group.storeName}`,
+        text: `Halo ${group.sellerName}, ada pesanan baru masuk untuk toko ${group.storeName} (${invoiceCode}). Segera proses pengiriman di dashboard penjual.`,
+        html: `
+          <div style="font-family: sans-serif; max-width: 560px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
+            <h2 style="margin-top: 0; color: #111827;">Pesanan Baru Masuk!</h2>
+            <p>Halo <strong>${group.sellerName}</strong>,</p>
+            <p>Produk di toko <strong>${group.storeName}</strong> baru saja dibayar oleh pembeli. Segera kemas dan kirim pesanan berikut:</p>
+            <ul>${sellerItemsHtml}</ul>
+            <p style="background: #f9fafb; padding: 12px; border-radius: 8px; font-size: 14px;">
+              <strong>Total Pendapatan Bersih:</strong> ${formatRp(totalEarning)}<br/>
+              <strong>Tujuan Pengiriman:</strong> ${order.shipping_name} (${order.shipping_phone})<br/>
+              <strong>Alamat:</strong> ${order.shipping_address}
+            </p>
+            <p style="margin-top: 20px;">
+              <a href="${appUrl}/seller/orders" style="background: #f59e0b; color: #111827; padding: 10px 18px; border-radius: 8px; text-decoration: none; font-weight: bold;">
+                Kelola Pesanan Masuk
+              </a>
+            </p>
+          </div>
+        `,
+      });
+    }
   } catch (err) {
-    console.error("Gagal memproses pengiriman email order:", err);
+    console.error("Gagal mengirim email resi/alert pesanan:", err.message);
   }
 };
 
@@ -76,12 +150,11 @@ export const checkout = async (req, res) => {
   const order = await withTransaction(async (db) => {
     const { rows: cart } = await db.query(
       `SELECT c.listing_id, c.quantity, l.title, l.price, l.stock, l.store_id, l.status,
-              s.owner_id, seller.is_active, buyer.name AS buyer_name, buyer.email AS buyer_email
+              s.owner_id, u.is_active
          FROM cart_items c
-         JOIN listings l     ON l.id = c.listing_id
-         JOIN stores s       ON s.id = l.store_id
-         JOIN users seller   ON seller.id = s.owner_id
-         JOIN users buyer    ON buyer.id = c.user_id
+         JOIN listings l ON l.id = c.listing_id
+         JOIN stores s   ON s.id = l.store_id
+         JOIN users u    ON u.id = s.owner_id
         WHERE c.user_id = ?
         ORDER BY l.id
           FOR UPDATE`,
@@ -89,6 +162,10 @@ export const checkout = async (req, res) => {
     );
 
     if (cart.length === 0) throw conflict("CART_EMPTY", "Your cart is empty");
+
+    // Ambil data pembeli yang sedang login untuk Midtrans customer_details
+    const { rows: buyers } = await db.query("SELECT name, email FROM users WHERE id = ?", [req.user.id]);
+    const buyer = buyers[0] || {};
 
     for (const item of cart) {
       const sellable = item.status === "approved" && item.is_active && item.owner_id !== req.user.id;
@@ -138,41 +215,42 @@ export const checkout = async (req, res) => {
         order_id: midtransOrderId,
         gross_amount: total,
       },
+
       customer_details: {
-        first_name: cart[0].buyer_name || "Customer",
-        email: cart[0].buyer_email,
+      first_name: buyer.name || shipping_name || "Customer",
+      email: buyer.email,
+      phone: shipping_phone,
+      shipping_address: {
+        first_name: shipping_name,
         phone: shipping_phone,
-        shipping_address: {
-          first_name: shipping_name,
-          phone: shipping_phone,
-          address: shipping_address,
-        },
+        address: shipping_address,
       },
-      item_details: itemDetails,
-      callbacks: {
-        finish: `${env.publicUrl}/checkout/finish?status=success&order_id=${midtransOrderId}`,
-        error: `${env.publicUrl}/checkout/finish?status=error&order_id=${midtransOrderId}`,
-        pending: `${env.publicUrl}/checkout/finish?status=pending&order_id=${midtransOrderId}`,
-      },
-      expiry: {
-        start_time: new Date().toISOString().slice(0, 19).replace("T", " ") + " +0000",
-        unit: "minute",
-        duration: 30,
-      },
-    };
+    },
+    item_details: itemDetails,
+    callbacks: {
+      finish: `${env.publicUrl}/checkout/finish?status=success&order_id=${midtransOrderId}`,
+      error: `${env.publicUrl}/checkout/finish?status=error&order_id=${midtransOrderId}`,
+      pending: `${env.publicUrl}/checkout/finish?status=pending&order_id=${midtransOrderId}`,
+    },
+    expiry: {
+      start_time: new Date().toISOString().slice(0, 19).replace("T", " ") + " +0000",
+      unit: "minute",
+      duration: 30,
+    },
+  };
 
-    const snapResponse = await createSnapTransaction(snapParams);
+  const snapResponse = await createSnapTransaction(snapParams);
 
-    return {
-      id: orderId,
-      total,
-      midtransOrderId,
-      snapToken: snapResponse.token,
-      redirectUrl: snapResponse.redirect_url,
-    };
-  });
+  return {
+    id: orderId,
+    total,
+    midtransOrderId,
+    snapToken: snapResponse.token,
+    redirectUrl: snapResponse.redirect_url,
+  };
+});
 
-  res.status(201).json({ order });
+res.status(201).json({ order });
 };
 
 // Webhook Midtrans notification handler
@@ -181,25 +259,21 @@ export const midtransNotification = async (req, res) => {
     const notification = await handleMidtransNotification(req.body);
     const { order_id, transaction_status, transaction_id, fraud_status } = notification;
 
-    // Extract our internal order ID from midtrans_order_id (format: ORDER-{id}-{timestamp})
     const match = order_id.match(/^ORDER-(\d+)-\d+$/);
     if (!match) {
       console.warn("Invalid Midtrans order_id format:", order_id);
       return res.status(200).json({ message: "Invalid order format" });
     }
-
     const internalOrderId = parseInt(match[1], 10);
 
     const { rows: orders } = await query(
       `SELECT id, payment_status FROM orders WHERE id = ?`,
       [internalOrderId]
     );
-
     if (orders.length === 0) {
       console.warn("Order not found:", internalOrderId);
       return res.status(200).json({ message: "Order not found" });
     }
-
     const order = orders[0];
 
     // Idempotency: skip if already processed
@@ -241,13 +315,9 @@ export const midtransNotification = async (req, res) => {
       [newPaymentStatus, transaction_id, newPaymentStatus, internalOrderId]
     );
 
-    // Jika pembayaran gagal/expire, kembalikan stok
     if (["failed", "deny", "cancel", "expire"].includes(newPaymentStatus)) {
       await query(
-        `UPDATE listings l
-         JOIN order_items oi ON oi.listing_id = l.id
-         SET l.stock = l.stock + oi.quantity
-         WHERE oi.order_id = ?`,
+        `UPDATE listings l JOIN order_items oi ON oi.listing_id = l.id SET l.stock = l.stock + oi.quantity WHERE oi.order_id = ?`,
         [internalOrderId]
       );
       await query(
@@ -256,13 +326,13 @@ export const midtransNotification = async (req, res) => {
       );
     }
 
-    // Jika pembayaran berhasil, update status order_items ke 'paid' & kirim email resi + notif penjual
     if (shouldCompleteOrder) {
       await query(
         `UPDATE order_items SET status = 'paid' WHERE order_id = ?`,
         [internalOrderId]
       );
-      await dispatchOrderPaidEmails(internalOrderId);
+      // Kirim email resi ke pembeli & alert pesanan baru ke penjual
+      sendOrderPaidEmails(internalOrderId);
     }
 
     console.log(`Midtrans notification: order ${internalOrderId} -> ${transaction_status} (${newPaymentStatus})`);
@@ -281,17 +351,13 @@ export const checkPaymentStatus = async (req, res) => {
     `SELECT id, payment_status, midtrans_order_id, midtrans_transaction_id FROM orders WHERE id = ? AND buyer_id = ?`,
     [orderId, req.user.id]
   );
-
   if (orders.length === 0) throw notFound("ORDER_NOT_FOUND", "Order not found");
-
   const order = orders[0];
 
-  // Jika sudah paid/completed, return langsung
   if (order.payment_status === "paid" || order.payment_status === "completed") {
     return res.json({ order: { ...order, payment_status: order.payment_status } });
   }
 
-  // Jika pending dan ada midtrans_order_id, cek ke Midtrans
   if (order.midtrans_order_id) {
     try {
       const status = await getTransactionStatus(order.midtrans_order_id);
@@ -314,13 +380,9 @@ export const checkPaymentStatus = async (req, res) => {
           [newPaymentStatus, transaction_id, newPaymentStatus, orderId]
         );
 
-        // Jika pembayaran gagal/expire, kembalikan stok
         if (["failed", "deny", "cancel", "expire"].includes(newPaymentStatus)) {
           await query(
-            `UPDATE listings l
-             JOIN order_items oi ON oi.listing_id = l.id
-             SET l.stock = l.stock + oi.quantity
-             WHERE oi.order_id = ?`,
+            `UPDATE listings l JOIN order_items oi ON oi.listing_id = l.id SET l.stock = l.stock + oi.quantity WHERE oi.order_id = ?`,
             [orderId]
           );
           await query(
@@ -329,13 +391,13 @@ export const checkPaymentStatus = async (req, res) => {
           );
         }
 
-        // Jika pembayaran berhasil, dana masuk escrow & kirim email resi + notif penjual
         if (newPaymentStatus === "paid") {
           await query(
             `UPDATE order_items SET status = 'paid' WHERE order_id = ?`,
             [orderId]
           );
-          await dispatchOrderPaidEmails(orderId);
+          // Kirim email resi ke pembeli & alert pesanan baru ke penjual
+          sendOrderPaidEmails(orderId);
         }
       }
 
@@ -352,17 +414,13 @@ export const checkPaymentStatus = async (req, res) => {
 // Riwayat pembelian milik user yang login.
 export const listMyOrders = async (req, res) => {
   const { rows: orders } = await query(
-    `SELECT id, total, payment_method, shipping_name, shipping_address, created_at
-       FROM orders WHERE buyer_id = ? ORDER BY created_at DESC, id DESC`,
+    `SELECT id, total, payment_method, shipping_name, shipping_address, created_at FROM orders WHERE buyer_id = ? ORDER BY created_at DESC, id DESC`,
     [req.user.id]
   );
   if (orders.length === 0) return res.json({ items: [] });
 
   const { rows: lines } = await query(
-    `SELECT oi.id, oi.order_id, oi.title, oi.unit_price, oi.quantity, oi.status, s.name AS store_name
-       FROM order_items oi JOIN stores s ON s.id = oi.store_id
-      WHERE oi.order_id IN (?)
-      ORDER BY oi.id`,
+    `SELECT oi.id, oi.order_id, oi.title, oi.unit_price, oi.quantity, oi.status, s.name AS store_name FROM order_items oi JOIN stores s ON s.id = oi.store_id WHERE oi.order_id IN (?) ORDER BY oi.id`,
     [orders.map((order) => order.id)]
   );
 
@@ -371,27 +429,54 @@ export const listMyOrders = async (req, res) => {
 
 // Pembeli menekan "Barang diterima" setelah penjual mengirim.
 export const confirmReceived = async (req, res) => {
+  const itemId = parseId(req.params.itemId);
+
   const result = await query(
-    `UPDATE order_items SET status = 'completed'
-      WHERE id = ? AND status = 'shipped'
-        AND order_id IN (SELECT id FROM orders WHERE buyer_id = ?)`,
-    [parseId(req.params.itemId), req.user.id]
+    `UPDATE order_items SET status = 'completed' WHERE id = ? AND status = 'shipped' AND order_id IN (SELECT id FROM orders WHERE buyer_id = ?)`,
+    [itemId, req.user.id]
   );
   if (result.rowCount === 0) throw conflict("INVALID_STATUS_CHANGE", "This order cannot be confirmed yet");
 
   // Cek apakah semua item di order sudah completed, jika ya update order status
   const { rows: items } = await query(
     `SELECT status FROM order_items WHERE order_id = (SELECT order_id FROM order_items WHERE id = ?)`,
-    [parseId(req.params.itemId)]
+    [itemId]
   );
-  const allCompleted = items.every(item => item.status === 'completed');
+  const allCompleted = items.every((item) => item.status === "completed");
   if (allCompleted) {
     await query(
       `UPDATE orders SET payment_status = 'completed' WHERE id = (SELECT order_id FROM order_items WHERE id = ?)`,
-      [parseId(req.params.itemId)]
+      [itemId]
     );
+  }
+
+  // Kirim notifikasi email ke penjual bahwa barang telah diterima & pesanan terjual selesai
+  try {
+    const { rows: soldRows } = await query(
+      `SELECT oi.title, oi.quantity, oi.seller_earning, o.midtrans_order_id, s.name AS store_name, u.name AS seller_name, u.email AS seller_email FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN stores s ON s.id = oi.store_id JOIN users u ON u.id = s.owner_id WHERE oi.id = ?`,
+      [itemId]
+    );
+    const sold = soldRows[0];
+
+    if (sold?.seller_email) {
+      const appUrl = (env.frontendUrl || "gamerecycle.online").split(",")[0].trim();
+
+      await sendMail({
+        to: sold.seller_email,
+        subject: `Pesanan Terjual & Selesai - ${sold.title} | GameRecycle`,
+        text: `Halo ${sold.seller_name}, pembeli telah mengonfirmasi penerimaan ${sold.title} (${sold.quantity}x). Dana bersih ${formatRp(sold.seller_earning)} telah masuk ke saldo toko ${sold.store_name}.`,
+        html: `
+          <h2>Pesanan Terjual & Selesai!</h2>
+          <p>Halo ${sold.seller_name},</p>
+          <p>Pembeli telah mengonfirmasi bahwa barang pesanan dari toko ${sold.store_name} telah diterima dengan baik:</p>
+          <p>${sold.title} (${sold.quantity}x)</p>
+          <p>${formatRp(sold.seller_earning)}</p>
+        `,
+      });
+    }
+  } catch (err) {
+    console.error("Gagal mengirim email pesanan terjual:", err.message);
   }
 
   res.json({ ok: true });
 };
-
