@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { env } from "../Config/env.js";
 import { query, withTransaction } from "../Config/database.js";
 import { ApiError, badRequest, conflict, unauthorized } from "../Utils/ApiError.js";
-import { RESET_TOKEN_MINUTES, sendPasswordResetEmail } from "../Services/passwordReset.js";
+import { RESET_TOKEN_MINUTES, sendPasswordResetEmail, sendVerificationEmail } from "../Services/passwordReset.js";
 
 const signToken = (user) =>
   jwt.sign({ sub: user.id, role: user.role }, env.jwtSecret, { algorithm: "HS256", expiresIn: env.jwtExpiresIn });
@@ -27,15 +27,52 @@ export const register = async (req, res) => {
   if (existing.rowCount > 0) throw conflict("EMAIL_TAKEN", "Email is already registered");
 
   const passwordHash = await bcrypt.hash(password, 10);
-  const { insertId } = await query("INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)", [
-    name,
-    email,
-    passwordHash,
-  ]);
+  // Simpan data pendaftaran di dalam JWT sementara (berlaku 60 menit) sampai user klik link di email.
+  const verifyToken = jwt.sign(
+    { purpose: "verify_email", name, email, passwordHash },
+    env.jwtSecret,
+    { algorithm: "HS256", expiresIn: "60m" }
+  );
+
+  await sendVerificationEmail({ to: email, name, token: verifyToken });
+
+  res.status(200).json({
+    requiresVerification: true,
+    message: "Tautan verifikasi telah dikirim ke email kamu. Silakan cek kotak masuk atau spam.",
+  });
+};
+
+export const verifyEmail = async (req, res) => {
+  const { token } = req.body;
+
+  let payload;
+  try {
+    payload = jwt.verify(token, env.jwtSecret, { algorithms: ["HS256"] });
+  } catch {
+    throw badRequest("INVALID_VERIFY_TOKEN", "Tautan verifikasi tidak valid atau sudah kedaluwarsa");
+  }
+
+  if (payload.purpose !== "verify_email") {
+    throw badRequest("INVALID_VERIFY_TOKEN", "Tautan verifikasi tidak valid");
+  }
+
+  const { name, email, passwordHash } = payload;
+
+  const existing = await query("SELECT id, name, email, role FROM users WHERE email = ?", [email]);
+  if (existing.rowCount > 0) {
+    const existingUser = existing.rows[0];
+    return res.json({ token: signToken(existingUser), user: toPublicUser(existingUser) });
+  }
+
+  const { insertId } = await query(
+    "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)",
+    [name, email, passwordHash]
+  );
 
   const user = { id: insertId, name, email, role: "user" };
   res.status(201).json({ token: signToken(user), user: toPublicUser(user) });
 };
+
 
 export const login = async (req, res) => {
   const { email, password } = req.body;

@@ -48,9 +48,21 @@ export const AuthProvider = ({ children }) => {
 
   const register = async (name, email, password) => {
     const data = await authService.register(name, email, password);
-    persist({ token: data.token, user: data.user });
-    return data.user;
+    if (data?.token && data?.user) {
+      saveAuth(data);
+      setUser(data.user);
+    }
+    return data;
   };
+
+  const verifyEmail = async (token) => {
+  const data = await api.post("/auth/verify-email", { token });
+  if (data?.token && data?.user) {
+    saveAuth(data);
+    setUser(data.user);
+  }
+  return data;
+};
 
   // Dipanggil setelah user membuka toko, supaya menu "Toko saya" langsung muncul.
   const refreshUser = useCallback(async () => {

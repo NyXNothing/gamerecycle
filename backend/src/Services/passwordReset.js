@@ -51,3 +51,25 @@ export const sendPasswordResetEmail = async ({ to, name, token, lang }) => {
     else console.warn("SMTP belum diatur (SMTP_HOST), email reset kata sandi tidak terkirim.");
   }
 };
+
+export const sendVerificationEmail = async ({ to, name, token }) => {
+  const verifyUrl = `${env.frontendUrl.split(",")[0].trim()}/verify-email?token=${token}`;
+  const subject = "Verifikasi Email Akun GameRecycle";
+  const text = `Halo ${name},\n\nKlik tautan berikut untuk memverifikasi dan mengaktifkan akun GameRecycle kamu:\n${verifyUrl}\n\nTautan berlaku selama 60 menit.`;
+  const html = `
+    <div style="font-family: sans-serif; max-width: 520px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
+      <h2 style="margin-top: 0;">Verifikasi Email Kamu</h2>
+      <p>Halo <strong>${name}</strong>,</p>
+      <p>Terima kasih telah mendaftar di <strong>GameRecycle</strong>. Klik tombol di bawah ini untuk memverifikasi email dan mengaktifkan akunmu:</p>
+      <p style="margin: 24px 0;">
+        <a href="${verifyUrl}" style="background: #f59e0b; color: #111827; padding: 12px 20px; border-radius: 8px; text-decoration: none; font-weight: bold;">
+          Verifikasi Email Sekarang
+        </a>
+      </p>
+      <p style="color: #6b7280; font-size: 13px;">Tautan ini berlaku selama 60 menit. Jika kamu tidak merasa mendaftar, abaikan email ini.</p>
+    </div>
+  `;
+
+  return sendMail({ to, subject, text, html });
+};
+

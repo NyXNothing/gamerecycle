@@ -24,3 +24,7 @@ export const resetPasswordSchema = z.object({
   token: z.string().regex(/^[a-f0-9]{64}$/, "Invalid token"),
   password,
 });
+
+export const verifyEmailSchema = z.object({
+  token: z.string().min(10, "Invalid verification token"),
+});

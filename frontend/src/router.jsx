@@ -9,6 +9,8 @@ import Login from "@/Pages/Auth/Login/Login";
 import Register from "@/Pages/Auth/Register/Register";
 import ForgotPassword from "@/Pages/Auth/ForgotPassword/ForgotPassword";
 import ResetPassword from "@/Pages/Auth/ResetPassword/ResetPassword";
+import VerifyEmail from "@/Pages/Auth/VerifyEmail/VerifyEmail";
+
 
 import Home from "@/Pages/Store/Home/Home";
 import Games from "@/Pages/Store/Games/Games";
@@ -72,6 +74,7 @@ const router = createBrowserRouter([
           { path: "/register", element: <Register /> },
           { path: "/forgot-password", element: <ForgotPassword /> },
           { path: "/reset-password", element: <ResetPassword /> },
+          { path: "/verify-email", element: <VerifyEmail /> },
         ],
       },
 

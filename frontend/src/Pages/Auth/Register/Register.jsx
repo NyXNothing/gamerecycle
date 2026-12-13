@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { MailCheck } from "lucide-react";
 import Button from "@/Components/Atoms/Button";
 import Card from "@/Components/Atoms/Card";
 import Heading from "@/Components/Atoms/Heading";
@@ -19,8 +20,8 @@ const Register = () => {
   const [fieldErrors, setFieldErrors] = useState({});
   const [mismatch, setMismatch] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [sentEmail, setSentEmail] = useState("");
 
-  // Saat mengetik: begitu konfirmasi terisi, langsung beri tahu kalau belum sama dengan kata sandi.
   const handleChange = (e) => {
     const { password, confirm_password } = e.currentTarget;
     setMismatch(Boolean(confirm_password.value) && password.value !== confirm_password.value);
@@ -40,8 +41,12 @@ const Register = () => {
     setError("");
     setFieldErrors({});
     try {
-      await register(name.value, email.value, password.value);
-      navigate("/", { replace: true });
+      const res = await register(name.value, email.value, password.value);
+      if (res?.requiresVerification) {
+        setSentEmail(email.value);
+      } else {
+        navigate("/", { replace: true });
+      }
     } catch (err) {
       setFieldErrors(Object.fromEntries((err.details ?? []).map((detail) => [detail.field, detail.message])));
       setError(errorMessage(err));
@@ -49,6 +54,21 @@ const Register = () => {
       setLoading(false);
     }
   };
+
+  if (sentEmail) {
+    return (
+      <Card className="text-center">
+        <MailCheck size={44} className="mx-auto mb-3 text-mint" />
+        <Heading as="h1" className="mb-3">Cek emailmu</Heading>
+        <p className="text-ink-soft">
+          Kami sudah mengirim tautan verifikasi ke <strong>{sentEmail}</strong>. Klik tombol di email tersebut untuk mengaktifkan akunmu (berlaku 60 menit).
+        </p>
+        <Button to="/login" variant="secondary" className="mt-6">
+          {t("auth.backToLogin")}
+        </Button>
+      </Card>
+    );
+  }
 
   return (
     <Card>
