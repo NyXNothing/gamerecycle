@@ -1,19 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { CheckCircle2, LinkIcon } from "lucide-react";
 import Button from "@/Components/Atoms/Button";
 import Card from "@/Components/Atoms/Card";
 import Heading from "@/Components/Atoms/Heading";
 import Spinner from "@/Components/Atoms/Spinner";
-import { useAuth } from "@/Contexts/AuthContext";
-import { useToast } from "@/Contexts/ToastContext";
+import { api, saveAuth } from "@/Services/api";
 
 const VerifyEmail = () => {
   const [params] = useSearchParams();
   const token = params.get("token") ?? "";
-  const { verifyEmail } = useAuth();
-  const toast = useToast();
-  const navigate = useNavigate();
 
   const [status, setStatus] = useState(token ? "loading" : "error");
   const [errorText, setErrorText] = useState("Tautan verifikasi tidak valid atau sudah kedaluwarsa.");
@@ -23,17 +19,22 @@ const VerifyEmail = () => {
     if (!token || calledRef.current) return;
     calledRef.current = true;
 
-    verifyEmail(token)
-      .then(() => {
+    api
+      .post("/auth/verify-email", { token })
+      .then((data) => {
+        if (data?.token && data?.user) {
+          saveAuth(data);
+        }
         setStatus("success");
-        toast.success("Email berhasil diverifikasi! Selamat datang di GameRecycle.");
-        setTimeout(() => navigate("/", { replace: true }), 1500);
+        setTimeout(() => {
+          window.location.replace("/");
+        }, 1200);
       })
       .catch((err) => {
         setStatus("error");
         setErrorText(err?.message || "Tautan verifikasi tidak valid atau sudah kedaluwarsa.");
       });
-  }, [token, verifyEmail, toast, navigate]);
+  }, [token]);
 
   if (status === "loading") {
     return (
