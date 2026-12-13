@@ -49,7 +49,7 @@ const AuthTemplate = () => {
         <p className="text-sm text-white/60">{t("footer.fee")}</p>
       </aside>
 
-      <main className="flex flex-col items-center justify-center px-4 py-10">
+      <main className="flex flex-col items-center justify-between px-4 py-10">
         <div className="mb-6 flex w-full items-center justify-between">
           <Link to="/" aria-label="GameRecycle" className="text-xl lg:invisible"><BrandLogo size={36} dark /></Link>
           <div className="flex items-center gap-2">
@@ -57,10 +57,11 @@ const AuthTemplate = () => {
             <LanguageSwitcher />
           </div>
         </div>
-        <div className="w-full max-w-md flex-1">
+        <div className="flex w-full max-w-md flex-1 flex-col justify-center pb-8">
           <Outlet />
         </div>
       </main>
+
     </div>
   );
 };
