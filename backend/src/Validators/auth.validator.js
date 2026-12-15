@@ -27,4 +27,5 @@ export const resetPasswordSchema = z.object({
 
 export const verifyEmailSchema = z.object({
   token: z.string().min(10, "Invalid verification token"),
+  otp: z.string().trim().regex(/^\d{6}$/, "Kode OTP harus 6 digit angka"),
 });

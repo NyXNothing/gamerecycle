@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { CheckCircle2, ExternalLink, MailCheck, RefreshCw } from "lucide-react";
+import { ArrowLeft, ExternalLink, KeyRound, RefreshCw } from "lucide-react";
 import Button from "@/Components/Atoms/Button";
 import Card from "@/Components/Atoms/Card";
 import Heading from "@/Components/Atoms/Heading";
@@ -28,7 +28,7 @@ const getWebmailUrl = (email) => {
 
 const Register = () => {
   const { t, errorMessage } = useLanguage();
-  const { register } = useAuth();
+  const { register, verifyEmail } = useAuth();
   const navigate = useNavigate();
 
   const [error, setError] = useState("");
@@ -36,59 +36,100 @@ const Register = () => {
   const [mismatch, setMismatch] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  // State khusus layar verifikasi email
+  // State untuk layar verifikasi OTP
   const [sentEmail, setSentEmail] = useState("");
   const [verifyToken, setVerifyToken] = useState("");
-  const [isVerified, setIsVerified] = useState(false);
+  const [otpDigits, setOtpDigits] = useState(["", "", "", "", "", ""]);
+  const [verifying, setVerifying] = useState(false);
+  const [otpError, setOtpError] = useState("");
   const [countdown, setCountdown] = useState(60);
   const [resending, setResending] = useState(false);
   const [resendInfo, setResendInfo] = useState("");
+  const inputRefs = useRef([]);
 
-  // Countdown tombol kirim ulang
   useEffect(() => {
-    if (!sentEmail || isVerified || countdown <= 0) return;
+    if (!sentEmail || countdown <= 0) return;
     const timer = setInterval(() => setCountdown((prev) => prev - 1), 1000);
     return () => clearInterval(timer);
-  }, [sentEmail, isVerified, countdown]);
+  }, [sentEmail, countdown]);
 
-  // Polling setiap 4 detik untuk mengecek apakah user sudah klik link di email
+  // Auto-fokus ke kotak OTP pertama saat layar verifikasi muncul
   useEffect(() => {
-    if (!sentEmail || isVerified) return;
+    if (sentEmail) {
+      inputRefs.current[0]?.focus();
+    }
+  }, [sentEmail]);
 
-    const interval = setInterval(async () => {
-      try {
-        const res = await api.get(`/auth/check-verification?email=${encodeURIComponent(sentEmail)}`);
-        if (res?.verified) {
-          setIsVerified(true);
-          clearInterval(interval);
-          setTimeout(() => {
-            navigate("/login", { replace: true });
-          }, 2000);
-        }
-      } catch {
-        // Abaikan error jaringan sementara saat polling
-      }
-    }, 4000);
+  const submitOtp = async (code) => {
+    if (code.length !== 6 || verifying) return;
+    setVerifying(true);
+    setOtpError("");
+    try {
+      await verifyEmail(verifyToken, code);
+      // Berhasil verifikasi -> langsung masuk ke halaman utama (auto-login)
+      navigate("/", { replace: true });
+    } catch (err) {
+      setOtpError(err?.message || errorMessage(err));
+      setOtpDigits(["", "", "", "", "", ""]);
+      inputRefs.current[0]?.focus();
+    } finally {
+      setVerifying(false);
+    }
+  };
 
-    return () => clearInterval(interval);
-  }, [sentEmail, isVerified, navigate]);
+  const handleOtpChange = (index, value) => {
+    const digit = value.replace(/\D/g, "").slice(-1);
+    const next = [...otpDigits];
+    next[index] = digit;
+    setOtpDigits(next);
+    setOtpError("");
+
+    if (digit && index < 5) {
+      inputRefs.current[index + 1]?.focus();
+    }
+
+    const joined = next.join("");
+    if (joined.length === 6) {
+      submitOtp(joined);
+    }
+  };
+
+  const handleOtpKeyDown = (index, e) => {
+    if (e.key === "Backspace" && !otpDigits[index] && index > 0) {
+      inputRefs.current[index - 1]?.focus();
+    }
+  };
+
+  const handleOtpPaste = (e) => {
+    e.preventDefault();
+    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+    if (!pasted) return;
+    const next = ["", "", "", "", "", ""];
+    pasted.split("").forEach((char, idx) => {
+      next[idx] = char;
+    });
+    setOtpDigits(next);
+    if (pasted.length === 6) {
+      submitOtp(pasted);
+    } else {
+      inputRefs.current[pasted.length]?.focus();
+    }
+  };
 
   const handleResend = async () => {
     if (!verifyToken || resending) return;
     setResending(true);
     setResendInfo("");
+    setOtpError("");
     try {
       const res = await api.post("/auth/resend-verification", { token: verifyToken });
-      if (res?.alreadyVerified) {
-        setIsVerified(true);
-        setTimeout(() => navigate("/login", { replace: true }), 1500);
-        return;
-      }
       if (res?.verifyToken) setVerifyToken(res.verifyToken);
+      setOtpDigits(["", "", "", "", "", ""]);
       setCountdown(60);
-      setResendInfo("Tautan verifikasi baru berhasil dikirim!");
+      setResendInfo("Kode OTP baru telah dikirim ke emailmu!");
+      inputRefs.current[0]?.focus();
     } catch (err) {
-      setResendInfo(errorMessage(err));
+      setOtpError(err?.message || errorMessage(err));
     } finally {
       setResending(false);
     }
@@ -129,72 +170,73 @@ const Register = () => {
     }
   };
 
-  // TAMPILAN 1: SUDAH TERVERIFIKASI (OTOMATIS MUNCUL SAAT LINK DI EMAIL DIKLIK)
-  if (sentEmail && isVerified) {
-    return (
-      <Card className="text-center">
-        <CheckCircle2 size={52} className="mx-auto mb-3 text-mint" />
-        <Heading as="h1" className="mb-2">Email Terverifikasi!</Heading>
-        <p className="text-sm text-ink-soft">
-          Akunmu sudah aktif. Mengarahkan ke halaman masuk...
-        </p>
-      </Card>
-    );
-  }
-
-  // TAMPILAN 2: PANDUAN CEK EMAIL YANG JELAS & ANTI-BINGUNG
+  // LAYAR VERIFIKASI OTP 6 DIGIT
   if (sentEmail) {
     return (
       <Card className="text-center">
-        <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-mint/15">
-          <MailCheck size={32} className="text-mint" />
+        <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-brand/15">
+          <KeyRound size={30} className="text-brand" />
         </div>
 
-        <Heading as="h1" className="mb-2">Satu Langkah Lagi!</Heading>
+        <Heading as="h1" className="mb-2">Masukkan Kode OTP</Heading>
         <p className="text-sm text-ink-soft">
-          Kami mengirim tautan aktivasi ke:
+          Kami telah mengirim 6 digit kode verifikasi ke:
         </p>
 
-        <div className="my-3 inline-block rounded-lg border border-white/10 bg-black/25 px-3.5 py-1.5 text-sm font-semibold text-brand">
+        <div className="my-2.5 inline-block rounded-lg border border-white/10 bg-black/25 px-3.5 py-1.5 text-sm font-semibold text-brand">
           {sentEmail}
         </div>
 
-        {/* Langkah visual 1-2-3 supaya tidak perlu baca paragraf panjang */}
-        <div className="my-5 space-y-2.5 rounded-xl border border-white/10 bg-black/20 p-4 text-left text-sm text-ink-soft">
-          <div className="flex items-start gap-2.5">
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-black">1</span>
-            <span>Buka kotak masuk atau folder <strong>Spam</strong> di emailmu.</span>
-          </div>
-          <div className="flex items-start gap-2.5">
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-black">2</span>
-            <span>Klik tombol <strong>Verifikasi Email</strong> di pesan dari GameRecycle.</span>
-          </div>
-          <div className="flex items-start gap-2.5">
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-mint text-xs font-bold text-black">3</span>
-            <span>Halaman ini akan otomatis lanjut setelah email dikonfirmasi.</span>
-          </div>
+        {/* 6 Kotak Input OTP */}
+        <div className="my-6 flex justify-center gap-2 sm:gap-3" onPaste={handleOtpPaste}>
+          {otpDigits.map((digit, index) => (
+            <input
+              key={index}
+              ref={(el) => (inputRefs.current[index] = el)}
+              type="text"
+              inputMode="numeric"
+              maxLength={1}
+              value={digit}
+              disabled={verifying}
+              onChange={(e) => handleOtpChange(index, e.target.value)}
+              onKeyDown={(e) => handleOtpKeyDown(index, e)}
+              className="h-12 w-10 sm:h-14 sm:w-12 rounded-xl border border-white/15 bg-black/30 text-center text-xl font-bold text-white outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/30 disabled:opacity-50"
+            />
+          ))}
         </div>
 
-        {/* Tombol Utama: Buka Email */}
-        <a
-          href={getWebmailUrl(sentEmail)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-3 text-sm font-semibold text-black transition hover:opacity-90"
+        {otpError && (
+          <p role="alert" className="mb-4 rounded-lg bg-coral/10 px-3 py-2 text-sm font-medium text-coral">
+            {otpError}
+          </p>
+        )}
+
+        <Button
+          type="button"
+          size="lg"
+          className="w-full"
+          disabled={verifying || otpDigits.join("").length < 6}
+          onClick={() => submitOtp(otpDigits.join(""))}
         >
-          <span>Buka Aplikasi Email</span>
-          <ExternalLink size={16} />
-        </a>
+          {verifying && <Spinner size={18} />} Verifikasi & Masuk
+        </Button>
 
-        {/* Status polling halus */}
-        <div className="mt-3 flex items-center justify-center gap-2 text-xs text-muted">
-          <Spinner size={13} />
-          <span>Menunggu konfirmasi dari email...</span>
+        {/* Shortcut Buka Email */}
+        <div className="mt-4">
+          <a
+            href={getWebmailUrl(sentEmail)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-soft hover:text-brand"
+          >
+            <span>Buka aplikasi email (cek kotak masuk / spam)</span>
+            <ExternalLink size={13} />
+          </a>
         </div>
 
-        {/* Kirim Ulang Tautan */}
+        {/* Kirim Ulang OTP */}
         <div className="mt-4 text-xs text-muted">
-          Belum menerima email?{" "}
+          Tidak menerima kode?{" "}
           {countdown > 0 ? (
             <span>Kirim ulang dalam {countdown}d</span>
           ) : (
@@ -205,23 +247,32 @@ const Register = () => {
               className="inline-flex items-center gap-1 font-semibold text-brand hover:underline"
             >
               <RefreshCw size={12} className={resending ? "animate-spin" : ""} />
-              Kirim ulang email
+              Kirim ulang kode
             </button>
           )}
           {resendInfo && <p className="mt-1.5 font-medium text-mint">{resendInfo}</p>}
         </div>
 
-        {/* Link Sekunder ke Login (diposisikan di paling bawah agar tidak salah klik) */}
+        {/* Tombol Ubah Email */}
         <div className="mt-6 border-t border-white/10 pt-4">
-          <Link to="/login" className="text-xs text-muted hover:text-ink-soft hover:underline">
-            Sudah klik verifikasi di email? Masuk ke akun
-          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              setSentEmail("");
+              setOtpDigits(["", "", "", "", "", ""]);
+              setOtpError("");
+            }}
+            className="inline-flex items-center gap-1.5 text-xs text-muted hover:text-ink-soft hover:underline"
+          >
+            <ArrowLeft size={13} />
+            Salah ketik email? Daftar ulang
+          </button>
         </div>
       </Card>
     );
   }
 
-    return (
+  return (
     <Card>
       <Heading as="h1" className="mb-6">{t("auth.register")}</Heading>
 

@@ -20,6 +20,8 @@ const toPublicUser = (user) => ({
   store_id: user.store_id ?? null,
 });
 
+const generateOtp = () => String(crypto.randomInt(100000, 1000000));
+
 export const register = async (req, res) => {
   const { name, email, password } = req.body;
 
@@ -27,18 +29,21 @@ export const register = async (req, res) => {
   if (existing.rowCount > 0) throw conflict("EMAIL_TAKEN", "Email is already registered");
 
   const passwordHash = await bcrypt.hash(password, 10);
+  const otp = generateOtp();
+
+  // Simpan data pendaftaran + OTP di dalam JWT sementara (15 menit)
   const verifyToken = jwt.sign(
-    { purpose: "verify_email", name, email, passwordHash },
+    { purpose: "verify_email", name, email, passwordHash, otp },
     env.jwtSecret,
-    { algorithm: "HS256", expiresIn: "60m" }
+    { algorithm: "HS256", expiresIn: "15m" }
   );
 
-  await sendVerificationEmail({ to: email, name, token: verifyToken });
+  await sendVerificationEmail({ to: email, name, otp });
 
   res.status(200).json({
     requiresVerification: true,
-    verifyToken, // Dikirim ke state frontend agar bisa dipakai tombol "Kirim Ulang" tanpa minta password lagi
-    message: "Tautan verifikasi telah dikirim ke email kamu. Silakan cek kotak masuk atau spam.",
+    verifyToken,
+    message: "Kode OTP 6 digit telah dikirim ke email kamu.",
   });
 };
 
@@ -52,7 +57,7 @@ export const checkVerificationStatus = async (req, res) => {
 
 export const resendVerification = async (req, res) => {
   const { token } = req.body;
-  if (!token) throw badRequest("MISSING_TOKEN", "Token verifikasi tidak ditemukan");
+  if (!token) throw badRequest("MISSING_TOKEN", "Sesi pendaftaran tidak ditemukan");
 
   let payload;
   try {
@@ -67,38 +72,47 @@ export const resendVerification = async (req, res) => {
 
   const existing = await query("SELECT 1 FROM users WHERE email = ?", [payload.email]);
   if (existing.rowCount > 0) {
-    return res.json({ alreadyVerified: true, message: "Email sudah terverifikasi, silakan masuk." });
+    throw conflict("EMAIL_TAKEN", "Email sudah terdaftar, silakan langsung masuk.");
   }
 
-  // Perpanjang masa berlaku token 60 menit lagi dari saat resend
+  const newOtp = generateOtp();
   const freshToken = jwt.sign(
-    { purpose: "verify_email", name: payload.name, email: payload.email, passwordHash: payload.passwordHash },
+    { purpose: "verify_email", name: payload.name, email: payload.email, passwordHash: payload.passwordHash, otp: newOtp },
     env.jwtSecret,
-    { algorithm: "HS256", expiresIn: "60m" }
+    { algorithm: "HS256", expiresIn: "15m" }
   );
 
-  await sendVerificationEmail({ to: payload.email, name: payload.name, token: freshToken });
+  await sendVerificationEmail({ to: payload.email, name: payload.name, otp: newOtp });
 
   res.json({ ok: true, verifyToken: freshToken });
 };
 
 export const verifyEmail = async (req, res) => {
-  const { token } = req.body;
+  const { token, otp } = req.body;
 
   let payload;
   try {
     payload = jwt.verify(token, env.jwtSecret, { algorithms: ["HS256"] });
   } catch {
-    throw badRequest("INVALID_VERIFY_TOKEN", "Tautan verifikasi tidak valid atau sudah kedaluwarsa");
+    throw badRequest("INVALID_VERIFY_TOKEN", "Kode OTP sudah kedaluwarsa. Silakan kirim ulang kode.");
   }
 
   if (payload.purpose !== "verify_email") {
-    throw badRequest("INVALID_VERIFY_TOKEN", "Tautan verifikasi tidak valid");
+    throw badRequest("INVALID_VERIFY_TOKEN", "Token verifikasi tidak valid");
+  }
+
+  if (String(payload.otp) !== String(otp).trim()) {
+    throw badRequest("INVALID_OTP", "Kode OTP salah. Silakan cek kembali email kamu.");
   }
 
   const { name, email, passwordHash } = payload;
 
-  const existing = await query("SELECT id, name, email, role FROM users WHERE email = ?", [email]);
+  const existing = await query(
+    `SELECT u.id, u.name, u.email, u.role, s.id AS store_id
+       FROM users u LEFT JOIN stores s ON s.owner_id = u.id
+      WHERE u.email = ?`,
+    [email]
+  );
   if (existing.rowCount > 0) {
     const existingUser = existing.rows[0];
     return res.json({ token: signToken(existingUser), user: toPublicUser(existingUser) });
@@ -109,7 +123,7 @@ export const verifyEmail = async (req, res) => {
     [name, email, passwordHash]
   );
 
-  const user = { id: insertId, name, email, role: "user" };
+  const user = { id: insertId, name, email, role: "user", store_id: null };
   res.status(201).json({ token: signToken(user), user: toPublicUser(user) });
 };
 

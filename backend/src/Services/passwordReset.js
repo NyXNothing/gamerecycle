@@ -52,24 +52,23 @@ export const sendPasswordResetEmail = async ({ to, name, token, lang }) => {
   }
 };
 
-export const sendVerificationEmail = async ({ to, name, token }) => {
-  const verifyUrl = `${env.frontendUrl.split(",")[0].trim()}/verify-email?token=${token}`;
-  const subject = "Verifikasi Email Akun GameRecycle";
-  const text = `Halo ${name},\n\nKlik tautan berikut untuk memverifikasi dan mengaktifkan akun GameRecycle kamu:\n${verifyUrl}\n\nTautan berlaku selama 60 menit.`;
+export const sendVerificationEmail = async ({ to, name, otp }) => {
+  const subject = `${otp} adalah kode verifikasi GameRecycle kamu`;
+  const text = `Halo ${name},\n\nKode verifikasi (OTP) akun GameRecycle kamu adalah: ${otp}\n\nKode ini berlaku selama 15 menit. Jangan berikan kode ini kepada siapa pun.`;
   const html = `
-    <div style="font-family: sans-serif; max-width: 520px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
-      <h2 style="margin-top: 0;">Verifikasi Email Kamu</h2>
-      <p>Halo <strong>${name}</strong>,</p>
-      <p>Terima kasih telah mendaftar di <strong>GameRecycle</strong>. Klik tombol di bawah ini untuk memverifikasi email dan mengaktifkan akunmu:</p>
-      <p style="margin: 24px 0;">
-        <a href="${verifyUrl}" style="background: #f59e0b; color: #111827; padding: 12px 20px; border-radius: 8px; text-decoration: none; font-weight: bold;">
-          Verifikasi Email Sekarang
-        </a>
-      </p>
-      <p style="color: #6b7280; font-size: 13px;">Tautan ini berlaku selama 60 menit. Jika kamu tidak merasa mendaftar, abaikan email ini.</p>
+    <div style="font-family: Arial, sans-serif; max-width: 480px; margin: auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; color: #111827;">
+      <h2 style="margin-top: 0;">Game<span style="color: #d4a600;">Recycle</span></h2>
+      <p>Halo <strong>${escapeHtml(name)}</strong>,</p>
+      <p>Masukkan 6 digit kode verifikasi di bawah ini untuk mengaktifkan akun GameRecycle kamu:</p>
+      <div style="margin: 24px 0; padding: 16px; background: #f9fafb; border: 2px dashed #f59e0b; border-radius: 10px; text-align: center;">
+        <span style="font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #111827;">${otp}</span>
+      </div>
+      <p style="color: #6b7280; font-size: 13px;">Kode ini berlaku selama <strong>15 menit</strong>. Jika kamu tidak merasa mendaftar, abaikan email ini.</p>
     </div>
   `;
 
   return sendMail({ to, subject, text, html });
 };
+
+
 

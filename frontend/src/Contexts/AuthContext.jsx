@@ -50,8 +50,8 @@ export const AuthProvider = ({ children }) => {
     return data;
   };
 
-  const verifyEmail = async (token) => {
-    const data = await api.post("/auth/verify-email", { token });
+  const verifyEmail = async (token, otp) => {
+    const data = await api.post("/auth/verify-email", { token, otp });
     if (data?.token && data?.user) {
       persist({ token: data.token, user: data.user });
     }
