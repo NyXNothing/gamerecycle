@@ -27,7 +27,6 @@ export const register = async (req, res) => {
   if (existing.rowCount > 0) throw conflict("EMAIL_TAKEN", "Email is already registered");
 
   const passwordHash = await bcrypt.hash(password, 10);
-  // Simpan data pendaftaran di dalam JWT sementara (berlaku 60 menit) sampai user klik link di email.
   const verifyToken = jwt.sign(
     { purpose: "verify_email", name, email, passwordHash },
     env.jwtSecret,
@@ -38,8 +37,49 @@ export const register = async (req, res) => {
 
   res.status(200).json({
     requiresVerification: true,
+    verifyToken, // Dikirim ke state frontend agar bisa dipakai tombol "Kirim Ulang" tanpa minta password lagi
     message: "Tautan verifikasi telah dikirim ke email kamu. Silakan cek kotak masuk atau spam.",
   });
+};
+
+export const checkVerificationStatus = async (req, res) => {
+  const email = String(req.query.email || "").trim().toLowerCase();
+  if (!email) return res.json({ verified: false });
+
+  const existing = await query("SELECT 1 FROM users WHERE email = ?", [email]);
+  res.json({ verified: existing.rowCount > 0 });
+};
+
+export const resendVerification = async (req, res) => {
+  const { token } = req.body;
+  if (!token) throw badRequest("MISSING_TOKEN", "Token verifikasi tidak ditemukan");
+
+  let payload;
+  try {
+    payload = jwt.verify(token, env.jwtSecret, { algorithms: ["HS256"] });
+  } catch {
+    throw badRequest("INVALID_VERIFY_TOKEN", "Sesi pendaftaran kedaluwarsa, silakan daftar ulang.");
+  }
+
+  if (payload.purpose !== "verify_email") {
+    throw badRequest("INVALID_VERIFY_TOKEN", "Token tidak valid");
+  }
+
+  const existing = await query("SELECT 1 FROM users WHERE email = ?", [payload.email]);
+  if (existing.rowCount > 0) {
+    return res.json({ alreadyVerified: true, message: "Email sudah terverifikasi, silakan masuk." });
+  }
+
+  // Perpanjang masa berlaku token 60 menit lagi dari saat resend
+  const freshToken = jwt.sign(
+    { purpose: "verify_email", name: payload.name, email: payload.email, passwordHash: payload.passwordHash },
+    env.jwtSecret,
+    { algorithm: "HS256", expiresIn: "60m" }
+  );
+
+  await sendVerificationEmail({ to: payload.email, name: payload.name, token: freshToken });
+
+  res.json({ ok: true, verifyToken: freshToken });
 };
 
 export const verifyEmail = async (req, res) => {
