@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import api, { clearAuth, getStoredAuth, saveAuth } from "@/Services/api";
+import { api, clearAuth, getStoredAuth, saveAuth } from "@/Services/api";
 import * as authService from "@/Services/authService";
 
 const AuthContext = createContext(null);
