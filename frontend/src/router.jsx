@@ -24,6 +24,7 @@ import Cart from "@/Pages/Store/Cart/Cart";
 import Checkout from "@/Pages/Store/Checkout/Checkout";
 import Orders from "@/Pages/Store/Orders/Orders";
 import OpenStore from "@/Pages/Store/OpenStore/OpenStore";
+import Info from "@/Pages/Store/Info/Info";
 
 import SellerOverview from "@/Pages/Seller/SellerOverview/SellerOverview";
 import MyListings from "@/Pages/Seller/MyListings/MyListings";
@@ -63,6 +64,9 @@ const router = createBrowserRouter([
           { path: "/checkout", element: protect(<Checkout />) },
           { path: "/orders", element: protect(<Orders />) },
           { path: "/sell/open", element: protect(<OpenStore />) },
+          { path: "/stores/:id", element: <StoreProfile /> },
+          { path: "/info", element: <Info /> },
+          { path: "/wishlist", element: protect(<Wishlist />) },
         ],
       },
 
